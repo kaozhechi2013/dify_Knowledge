@@ -1,0 +1,329 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>智能对话 - Dify智能助手</title>
+    <link rel="stylesheet" href="css/styles.css">
+</head>
+<body>
+    <!-- 顶部导航栏 -->
+    <header class="header">
+        <h1>💬 智能对话</h1>
+        <nav class="header-nav">
+            <a href="chat.html" class="active">💬 智能对话</a>
+            <a href="knowledge.html">📚 知识库</a>
+        </nav>
+        <div class="user-info">
+            <span id="userName">用户</span>
+            <button class="btn-logout" onclick="Auth.logout()">退出登录</button>
+        </div>
+    </header>
+    
+    <!-- 聊天主容器 -->
+    <div class="chat-container">
+        <!-- 聊天头部（知识库选择器） -->
+        <div class="chat-header">
+            <h2>💬 智能问答</h2>
+            <div class="knowledge-selector">
+                <label for="datasetSelect">选择知识库：</label>
+                <select id="datasetSelect" onchange="updateSelectedDatasets()">
+                    <option value="">不使用知识库</option>
+                </select>
+            </div>
+        </div>
+        
+        <!-- 消息区域 -->
+        <div class="chat-messages" id="chatMessages">
+            <!-- 欢迎消息 -->
+            <div class="message assistant">
+                <div class="message-avatar">🤖</div>
+                <div class="message-content">
+                    您好！我是您的智能助手。<br><br>
+                    请在上方选择要查询的知识库，然后输入您的问题。<br>
+                    如果还没有知识库，可以点击上方导航栏的"📚 知识库"创建。
+                </div>
+            </div>
+        </div>
+        
+        <!-- 输入区域 -->
+        <div class="chat-input-area">
+            <div class="chat-input-wrapper">
+                <input type="text" class="chat-input" id="chatInput" 
+                       placeholder="输入您的问题，按 Enter 发送..." 
+                       onkeypress="handleKeyPress(event)">
+                <button class="btn-send" id="sendBtn" onclick="sendMessage()">
+                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                        <path d="M22 2L11 13M22 2L15 22L11 13M22 2L2 9L11 13"/>
+                    </svg>
+                </button>
+            </div>
+        </div>
+    </div>
+    
+    <script src="js/api.js"></script>
+    <script>
+        let currentConversationId = '';
+        let selectedDatasets = [];
+        let appId = null;
+        
+        // 页面初始化
+        document.addEventListener('DOMContentLoaded', async () => {
+            if (!Utils.requireAuth()) return;
+            
+            document.getElementById('userName').textContent = localStorage.getItem('user_name') || '用户';
+            
+            // 加载知识库列表和预设应用
+            await Promise.all([
+                loadKnowledgeList(),
+                loadOrCreateApp()
+            ]);
+        });
+        
+        // 加载知识库列表到下拉框
+        async function loadKnowledgeList() {
+            try {
+                const response = await DatasetAPI.getList();
+                const datasets = response.data || [];
+                
+                const select = document.getElementById('datasetSelect');
+                select.innerHTML = '<option value="">不使用知识库</option>';
+                
+                datasets.forEach(dataset => {
+                    const option = document.createElement('option');
+                    option.value = dataset.id;
+                    option.textContent = `${dataset.name} (${dataset.document_count || 0}个文档)`;
+                    select.appendChild(option);
+                });
+                
+            } catch (error) {
+                console.error('加载知识库列表失败:', error);
+                Utils.showToast('加载知识库列表失败', 'error');
+            }
+        }
+        
+        // 加载或创建聊天应用
+        async function loadOrCreateApp() {
+            try {
+                // 先尝试获取已有应用
+                const response = await AppAPI.getList();
+                const apps = response.data || [];
+                
+                // 查找聊天类型的应用
+                const chatApp = apps.find(app => app.mode === 'chat');
+                
+                if (chatApp) {
+                    appId = chatApp.id;
+                    console.log('使用已有应用:', chatApp.name);
+                } else {
+                    // 创建新应用
+                    Utils.showToast('正在创建聊天应用...', 'info');
+                    const newApp = await AppAPI.createChatApp('智能助手');
+                    appId = newApp.data.id;
+                    Utils.showToast('聊天应用创建成功！', 'success');
+                }
+                
+            } catch (error) {
+                console.error('加载/创建应用失败:', error);
+                Utils.showToast('初始化聊天应用失败，请刷新页面重试', 'error');
+            }
+        }
+        
+        // 更新选中的知识库
+        function updateSelectedDatasets() {
+            const select = document.getElementById('datasetSelect');
+            selectedDatasets = Array.from(select.selectedOptions).map(opt => opt.value);
+            selectedDatasets = selectedDatasets.filter(id => id); // 移除空值
+        }
+        
+        // 处理键盘事件
+        function handleKeyPress(event) {
+            if (event.key === 'Enter' && !event.shiftKey) {
+                event.preventDefault();
+                sendMessage();
+            }
+        }
+        
+        // 发送消息
+        async function sendMessage() {
+            const input = document.getElementById('chatInput');
+            const query = input.value.trim();
+            
+            if (!query) {
+                Utils.showToast('请输入问题', 'error');
+                return;
+            }
+            
+            if (!appId) {
+                Utils.showToast('聊天应用未初始化，请刷新页面', 'error');
+                return;
+            }
+            
+            const sendBtn = document.getElementById('sendBtn');
+            sendBtn.disabled = true;
+            
+            // 显示用户消息
+            appendMessage('user', query);
+            input.value = '';
+            
+            // 添加加载状态
+            const loadingId = appendLoadingMessage();
+            
+            try {
+                updateSelectedDatasets();
+                
+                // 发送API请求（流式）
+                const response = await AppAPI.sendChatMessage(appId, query, selectedDatasets, currentConversationId);
+                
+                if (!response.ok) {
+                    throw new Error(`HTTP ${response.status}`);
+                }
+                
+                // 处理流式响应
+                removeMessage(loadingId);
+                await handleStreamingResponse(response);
+                
+            } catch (error) {
+                console.error('发送消息失败:', error);
+                removeMessage(loadingId);
+                
+                // 显示错误消息
+                appendMessage('assistant', `抱歉，发生了错误：${error.message || '未知错误'}\n请稍后重试。`);
+                
+                sendBtn.disabled = false;
+            }
+        }
+        
+        // 处理流式响应
+        async function handleStreamingResponse(response) {
+            const reader = response.body.getReader();
+            const decoder = new TextDecoder();
+            let buffer = '';
+            let answer = '';
+            
+            const messageId = appendMessage('assistant', '');
+            const messageElement = document.getElementById(`message-${messageId}`);
+            
+            while (true) {
+                const { done, value } = await reader.read();
+                
+                if (done) {
+                    break;
+                }
+                
+                buffer += decoder.decode(value, { stream: true });
+                const lines = buffer.split('\n');
+                buffer = lines.pop() || '';
+                
+                for (const line of lines) {
+                    if (line.startsWith('data: ')) {
+                        try {
+                            const data = JSON.parse(line.slice(6));
+                            
+                            if (data.event === 'message') {
+                                // 收集回答文本
+                                if (data.answer) {
+                                    answer += data.answer;
+                                    messageElement.querySelector('.message-content').innerHTML = formatMessage(answer);
+                                    scrollToBottom();
+                                }
+                            } else if (data.event === 'message_end') {
+                                // 保存对话ID用于连续对话
+                                if (data.conversation_id) {
+                                    currentConversationId = data.conversation_id;
+                                }
+                                document.getElementById('sendBtn').disabled = false;
+                            } else if (data.event === 'error') {
+                                throw new Error(data.message || '发生错误');
+                            }
+                        } catch (e) {
+                            // 忽略解析错误
+                        }
+                    }
+                }
+            }
+        }
+        
+        // 添加消息到界面
+        function appendMessage(role, content) {
+            const messagesContainer = document.getElementById('chatMessages');
+            const messageId = 'msg-' + Date.now() + '-' + Math.random().toString(36).substr(2, 9);
+            
+            const messageDiv = document.createElement('div');
+            messageDiv.className = `message ${role}`;
+            messageDiv.id = `message-${messageId}`;
+            
+            const avatar = role === 'assistant' ? '🤖' : '👤';
+            const formattedContent = role === 'assistant' ? formatMessage(content) : escapeHtml(content);
+            
+            messageDiv.innerHTML = `
+                <div class="message-avatar">${avatar}</div>
+                <div class="message-content">${formattedContent}</div>
+            `;
+            
+            messagesContainer.appendChild(messageDiv);
+            scrollToBottom();
+            
+            return messageId;
+        }
+        
+        // 添加加载状态消息
+        function appendLoadingMessage() {
+            const messageId = 'msg-' + Date.now() + '-' + Math.random().toString(36).substr(2, 9);
+            
+            const messagesContainer = document.getElementById('chatMessages');
+            const messageDiv = document.createElement('div');
+            messageDiv.className = 'message assistant';
+            messageDiv.id = `message-${messageId}`;
+            messageDiv.innerHTML = `
+                <div class="message-avatar">🤖</div>
+                <div class="message-content" style="color: #999;">
+                    <span class="loading"></span> 正在思考...
+                </div>
+            `;
+            
+            messagesContainer.appendChild(messageDiv);
+            scrollToBottom();
+            
+            return messageId;
+        }
+        
+        // 移除消息
+        function removeMessage(messageId) {
+            const element = document.getElementById(`message-${messageId}`);
+            if (element) {
+                element.remove();
+            }
+        }
+        
+        // 滚动到底部
+        function scrollToBottom() {
+            const messagesContainer = document.getElementById('chatMessages');
+            messagesContainer.scrollTop = messagesContainer.scrollHeight;
+        }
+        
+        // 格式化消息（支持换行和简单格式化）
+        function formatMessage(text) {
+            if (!text) return '';
+            
+            // 转义HTML
+            let formatted = escapeHtml(text);
+            
+            // 换行符转换为<br>
+            formatted = formatted.replace(/\n/g, '<br>');
+            
+            // 简单的代码块格式化
+            formatted = formatted.replace(/`([^`]+)`/g, '<code style="background: #f5f5f5; padding: 2px 6px; border-radius: 4px; font-family: monospace;">$1</code>');
+            
+            return formatted;
+        }
+        
+        // HTML转义
+        function escapeHtml(text) {
+            const div = document.createElement('div');
+            div.textContent = text;
+            return div.innerHTML;
+        }
+    </script>
+</body>
+</html>

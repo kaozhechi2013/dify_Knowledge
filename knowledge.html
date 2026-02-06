@@ -1,0 +1,222 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>知识库管理 - Dify智能助手</title>
+    <link rel="stylesheet" href="css/styles.css">
+</head>
+<body>
+    <!-- 顶部导航栏 -->
+    <header class="header">
+        <h1>📚 知识库管理</h1>
+        <nav class="header-nav">
+            <a href="chat.html">💬 智能对话</a>
+            <a href="knowledge.html" class="active">📚 知识库</a>
+        </nav>
+        <div class="user-info">
+            <span id="userName">用户</span>
+            <button class="btn-logout" onclick="Auth.logout()">退出登录</button>
+        </div>
+    </header>
+    
+    <!-- 主内容区域 -->
+    <main class="main-content">
+        <div class="page-header">
+            <h2>我的知识库</h2>
+            <button class="btn-create" onclick="openCreateModal()">➕ 创建知识库</button>
+        </div>
+        
+        <!-- 知识库列表 -->
+        <div id="knowledgeList" class="knowledge-grid">
+            <div class="loading"></div>
+        </div>
+    </main>
+    
+    <!-- 创建知识库模态框 -->
+    <div id="createModal" class="modal">
+        <div class="modal-content">
+            <h3>创建新知识库</h3>
+            <form id="createForm">
+                <div class="form-group">
+                    <label for="datasetName">知识库名称</label>
+                    <input type="text" id="datasetName" placeholder="请输入知识库名称" required>
+                </div>
+                <div class="form-group">
+                    <label for="datasetDesc">描述（可选）</label>
+                    <input type="text" id="datasetDesc" placeholder="简单描述这个知识库的用途">
+                </div>
+                <div class="modal-actions">
+                    <button type="button" class="btn btn-cancel" onclick="closeCreateModal()">取消</button>
+                    <button type="submit" class="btn btn-primary">创建</button>
+                </div>
+            </form>
+        </div>
+    </div>
+    
+    <!-- 上传文档模态框 -->
+    <div id="uploadModal" class="modal">
+        <div class="modal-content">
+            <h3>上传文档</h3>
+            <p id="uploadDatasetName" style="color: #666; margin-bottom: 16px;"></p>
+            <form id="uploadForm">
+                <input type="hidden" id="uploadDatasetId">
+                <div class="form-group">
+                    <label for="documentFile">选择文件</label>
+                    <input type="file" id="documentFile" accept=".txt,.md,.pdf,.doc,.docx,.ppt,.pptx" required>
+                    <p style="font-size: 12px; color: #999; margin-top: 8px;">
+                        支持格式：TXT, Markdown, PDF, Word, PowerPoint
+                    </p>
+                </div>
+                <div class="modal-actions">
+                    <button type="button" class="btn btn-cancel" onclick="closeUploadModal()">取消</button>
+                    <button type="submit" class="btn btn-primary">上传</button>
+                </div>
+            </form>
+        </div>
+    </div>
+    
+    <script src="js/api.js"></script>
+    <script>
+        // 页面初始化
+        document.addEventListener('DOMContentLoaded', () => {
+            if (!Utils.requireAuth()) return;
+            
+            document.getElementById('userName').textContent = localStorage.getItem('user_name') || '用户';
+            loadKnowledgeList();
+        });
+        
+        // 加载知识库列表
+        async function loadKnowledgeList() {
+            const container = document.getElementById('knowledgeList');
+            
+            try {
+                const response = await DatasetAPI.getList();
+                const datasets = response.data || [];
+                
+                if (datasets.length === 0) {
+                    container.innerHTML = `
+                        <div class="empty-state" style="grid-column: 1 / -1;">
+                            <div class="icon">📚</div>
+                            <h3>暂无知识库</h3>
+                            <p>创建一个知识库来上传您的文档吧</p>
+                        </div>
+                    `;
+                    return;
+                }
+                
+                container.innerHTML = datasets.map(dataset => `
+                    <div class="knowledge-card">
+                        <h3>${escapeHtml(dataset.name)}</h3>
+                        <p>${escapeHtml(dataset.description || '暂无描述')}</p>
+                        <div class="knowledge-card-meta">
+                            <span>
+                                ${dataset.document_count || 0} 个文档 • 
+                                ${dataset.permission === 'all_team_members' ? '团队共享' : '私人'}
+                            </span>
+                            <div class="knowledge-card-actions">
+                                <button class="btn-sm btn-upload" onclick="openUploadModal('${dataset.id}', '${escapeHtml(dataset.name)}')">
+                                    📤 上传文档
+                                </button>
+                                <button class="btn-sm btn-delete" onclick="deleteDataset('${dataset.id}')">
+                                    🗑️ 删除
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+                `).join('');
+                
+            } catch (error) {
+                console.error('加载知识库列表失败:', error);
+                Utils.showToast('加载知识库列表失败', 'error');
+            }
+        }
+        
+        // 创建知识库模态框
+        function openCreateModal() {
+            document.getElementById('createModal').classList.add('active');
+            document.getElementById('datasetName').focus();
+        }
+        
+        function closeCreateModal() {
+            document.getElementById('createModal').classList.remove('active');
+            document.getElementById('createForm').reset();
+        }
+        
+        // 上传文档模态框
+        function openUploadModal(datasetId, datasetName) {
+            document.getElementById('uploadDatasetId').value = datasetId;
+            document.getElementById('uploadDatasetName').textContent = `知识库：${datasetName}`;
+            document.getElementById('uploadModal').classList.add('active');
+        }
+        
+        function closeUploadModal() {
+            document.getElementById('uploadModal').classList.remove('active');
+            document.getElementById('uploadForm').reset();
+        }
+        
+        // 创建知识库
+        document.getElementById('createForm').addEventListener('submit', async (e) => {
+            e.preventDefault();
+            
+            const name = document.getElementById('datasetName').value;
+            const description = document.getElementById('datasetDesc').value;
+            
+            try {
+                await DatasetAPI.create(name, description);
+                Utils.showToast('知识库创建成功！', 'success');
+                closeCreateModal();
+                loadKnowledgeList();
+            } catch (error) {
+                console.error('创建知识库失败:', error);
+                Utils.showToast('创建知识库失败：' + (error.message || '未知错误'), 'error');
+            }
+        });
+        
+        // 上传文档
+        document.getElementById('uploadForm').addEventListener('submit', async (e) => {
+            e.preventDefault();
+            
+            const datasetId = document.getElementById('uploadDatasetId').value;
+            const file = document.getElementById('documentFile').files[0];
+            
+            if (!file) {
+                Utils.showToast('请选择要上传的文件', 'error');
+                return;
+            }
+            
+            try {
+                await DatasetAPI.uploadDocument(datasetId, file);
+                Utils.showToast('文档上传成功！开始处理...', 'success');
+                closeUploadModal();
+            } catch (error) {
+                console.error('上传文档失败:', error);
+                Utils.showToast('上传文档失败：' + (error.message || '未知错误'), 'error');
+            }
+        });
+        
+        // 删除知识库
+        async function deleteDataset(datasetId) {
+            if (!confirm('确定要删除这个知识库吗？删除后无法恢复。')) {
+                return;
+            }
+            
+            try {
+                await DatasetAPI.delete(datasetId);
+                Utils.showToast('知识库已删除', 'success');
+                loadKnowledgeList();
+            } catch (error) {
+                console.error('删除知识库失败:', error);
+                Utils.showToast('删除知识库失败：' + (error.message || '未知错误'), 'error');
+            }
+        }
+        
+        // HTML转义
+        function escapeHtml(text) {
+            const div = document.createElement('div');
+            div.textContent = text;
+            return div.innerHTML;
+        }
+    </script>
+</body>
+</html>
